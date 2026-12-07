@@ -28,7 +28,7 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,
 <script>
 const $=id=>document.getElementById(id);
 const ui=$('ui'),op=$('op'),pick=$('pick'),file=$('file'),msg=$('msg'),hint=$('hint');
-let img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
+let lastHit=0,noHit=false,img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
 const cam={};
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 
@@ -50,9 +50,17 @@ file.onchange=async()=>{
   img=c;aspect=c.width/c.height;start();
 };
 async function start(){
-  try{if(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'))return await startAR()}
-  catch(e){if(e.name==='SecurityError'||e.name==='NotAllowedError'){pick.textContent='Toca para iniciar';return}}
-  startFallback();
+  let why='este navegador no tiene WebXR (usa Chrome en Android)';
+  try{
+    if(navigator.xr){
+      if(await navigator.xr.isSessionSupported('immersive-ar'))return await startAR();
+      why='AR no disponible en este celular (¿ARCore instalado y actualizado?)';
+    }
+  }catch(e){
+    if(e.name==='SecurityError'||e.name==='NotAllowedError'){pick.textContent='Toca para iniciar';return}
+    why='error de AR: '+(e.message||e.name);
+  }
+  startFallback(why);
 }
 const ready=()=>{$('start').style.display='none';op.style.display='block'};
 const showH=on=>H.forEach(h=>h.style.display=on?'block':'none');
@@ -125,7 +133,8 @@ async function startAR(){
     s.requestAnimationFrame(draw);
     const pose=f.getViewerPose(ref);if(!pose)return;
     const v0=pose.views[0];cam.M=v0.transform.matrix;cam.V=v0.transform.inverse.matrix;cam.P=v0.projectionMatrix;
-    if(!locked){const r=f.getHitTestResults(hs)[0],p=r&&r.getPose(ref);if(p){hitM=p.transform.matrix;initQuad(hitM)}}
+    if(!locked){const r=f.getHitTestResults(hs)[0],p=r&&r.getPose(ref);if(p){hitM=p.transform.matrix;initQuad(hitM);lastHit=t;if(noHit){noHit=false;say('Apunta a una superficie y toca para fijar')}}
+      else{if(!lastHit)lastHit=t;if(t-lastHit>4000&&!noHit){noHit=true;say('No detecto la superficie: mueve el celular despacio y apunta a una zona con textura y buena luz')}}}
     const L=s.renderState.baseLayer;
     gl.bindFramebuffer(gl.FRAMEBUFFER,L.framebuffer);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     if(!Q)return;
@@ -148,14 +157,14 @@ function homog(w,h,q){
   const k=A.map((r,i)=>r[8]/r[i]);
   return `matrix3d(${k[0]},${k[3]},0,${k[6]},${k[1]},${k[4]},0,${k[7]},0,0,1,0,${k[2]},${k[5]},0,1)`;
 }
-async function startFallback(){
+async function startFallback(why){
   const v=$('cam');
   try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});await v.play()}
   catch(e){msg.textContent='No se pudo abrir la cámara';return}
   v.style.display='block';ready();img.className='ov';ui.append(img);
   const aw=innerWidth-80,ah=innerHeight-190,w=Math.min(aw*.8,ah*.8*aspect),h=w/aspect,cx=innerWidth/2,cy=70+ah/2;
   C=[{x:cx-w/2,y:cy-h/2},{x:cx+w/2,y:cy-h/2},{x:cx+w/2,y:cy+h/2},{x:cx-w/2,y:cy+h/2}];
-  showH(true);refresh();say('Arrastra cada esquina hasta su punto en la superficie',5000);
+  showH(true);refresh();say('MODO SIN AR: la imagen no se ancla al espacio, solo a la pantalla. Motivo: '+why,10000);
 }
 function refresh(){
   if(xr||!C)return;
