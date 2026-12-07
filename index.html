@@ -28,7 +28,7 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,
 <script>
 const $=id=>document.getElementById(id);
 const ui=$('ui'),op=$('op'),pick=$('pick'),file=$('file'),msg=$('msg'),hint=$('hint');
-let lastHit=0,noHit=false,img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
+let sess=null,failed=false,lastHit=0,noHit=false,img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
 const cam={};
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 
@@ -57,8 +57,10 @@ async function start(){
       why='AR no disponible en este celular (¿ARCore instalado y actualizado?)';
     }
   }catch(e){
-    if(e.name==='SecurityError'||e.name==='NotAllowedError'){pick.textContent='Toca para iniciar';return}
-    why='error de AR: '+(e.message||e.name);
+    const had=!!sess;
+    if(had){failed=true;try{await sess.end()}catch(_){}sess=null;xr=false;await new Promise(r=>setTimeout(r,700))}
+    if(!had&&(e.name==='SecurityError'||e.name==='NotAllowedError')){pick.textContent='Toca para iniciar';return}
+    why='error de AR ('+e.name+': '+(e.message||'sin detalle')+')';
   }
   startFallback(why);
 }
@@ -109,7 +111,7 @@ function quadData(){ // corrección de perspectiva dentro del plano (coordenada 
 async function startAR(){
   const gl=$('gl').getContext('webgl',{xrCompatible:true,alpha:true});
   const s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay'],domOverlay:{root:ui}});
-  xr=true;ready();say('Apunta a una superficie y toca para fijar');
+  sess=s;failed=false;xr=true;ready();say('Apunta a una superficie y toca para fijar');
   op.addEventListener('beforexrselect',e=>e.preventDefault());
   const sh=(t,src)=>{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);return o};
   const P=gl.createProgram();
@@ -128,7 +130,7 @@ async function startAR(){
   const uM=gl.getUniformLocation(P,'m'),uA=gl.getUniformLocation(P,'a');
   s.updateRenderState({baseLayer:new XRWebGLLayer(s,gl)});
   const ref=await s.requestReferenceSpace('local'),vsp=await s.requestReferenceSpace('viewer'),hs=await s.requestHitTestSource({space:vsp});
-  s.addEventListener('end',()=>location.reload());
+  s.addEventListener('end',()=>{if(!failed)location.reload()});
   const draw=(t,f)=>{
     s.requestAnimationFrame(draw);
     const pose=f.getViewerPose(ref);if(!pose)return;
@@ -160,7 +162,7 @@ function homog(w,h,q){
 async function startFallback(why){
   const v=$('cam');
   try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});await v.play()}
-  catch(e){msg.textContent='No se pudo abrir la cámara';return}
+  catch(e){msg.textContent='No se pudo abrir la cámara ('+e.name+'). Antes: '+why+'. Revisa el permiso de cámara de este sitio en Chrome y cierra otras apps que la usen.';pick.textContent='Reintentar';return}
   v.style.display='block';ready();img.className='ov';ui.append(img);
   const aw=innerWidth-80,ah=innerHeight-190,w=Math.min(aw*.8,ah*.8*aspect),h=w/aspect,cx=innerWidth/2,cy=70+ah/2;
   C=[{x:cx-w/2,y:cy-h/2},{x:cx+w/2,y:cy-h/2},{x:cx+w/2,y:cy+h/2},{x:cx-w/2,y:cy+h/2}];
