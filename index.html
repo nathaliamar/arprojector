@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg">
+<title>Calco AR</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+#ui{position:fixed;inset:0}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;background:#000;z-index:8}
+#pick{font-size:20px;padding:18px 30px;border-radius:40px;border:2px solid #fff;background:transparent;color:#fff}
+#msg{color:#aaa;padding:0 24px;text-align:center}
+#hint{position:absolute;left:0;right:0;top:max(24px,env(safe-area-inset-top));text-align:center;font-size:15px;text-shadow:0 1px 4px #000;pointer-events:none;z-index:4}
+#op{position:absolute;left:8%;width:84%;bottom:max(32px,env(safe-area-inset-bottom));display:none;z-index:6;height:36px}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+.ov{position:fixed;left:0;top:0;transform-origin:0 0;pointer-events:none;opacity:.5}
+#gl{position:fixed;width:1px;height:1px;opacity:0}
+.h{position:absolute;width:40px;height:40px;margin:-22px 0 0 -22px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000;background:rgba(255,255,255,.12);display:none;z-index:5;touch-action:none}
+.h::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:#fff;border-radius:50%;box-shadow:0 0 0 1px #000}
+</style></head><body>
+<video id="cam" playsinline muted></video><canvas id="gl"></canvas>
+<div id="ui">
+ <div id="start"><button id="pick">Elegir imagen</button><div id="msg"></div></div>
+ <div id="hint"></div>
+ <input id="op" type="range" min="0.05" max="1" step="0.01" value="0.5" aria-label="Opacidad">
+</div>
+<input id="file" type="file" accept="image/*" hidden>
+<script>
+const $=id=>document.getElementById(id);
+const ui=$('ui'),op=$('op'),pick=$('pick'),file=$('file'),msg=$('msg'),hint=$('hint');
+let img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
+const cam={};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+/* vectores */
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mk=(a,k)=>[a[0]*k,a[1]*k,a[2]*k];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],len=a=>Math.hypot(a[0],a[1],a[2]);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const nrm=a=>mk(a,1/(len(a)||1));
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let t=0;for(let k=0;k<4;k++)t+=a[k*4+r]*b[c*4+k];o[c*4+r]=t}return o};
+const cl=(v,a,b)=>Math.min(Math.max(v,a),b);
+const say=(t,ms)=>{hint.textContent=t;clearTimeout(hT);if(ms)hT=setTimeout(()=>hint.textContent='',ms)};
+
+pick.onclick=()=>img?start():file.click();
+file.onchange=async()=>{
+  const f=file.files[0];if(!f)return;
+  const b=await createImageBitmap(f),k=Math.min(1,2048/Math.max(b.width,b.height));
+  const c=document.createElement('canvas');c.width=Math.round(b.width*k);c.height=Math.round(b.height*k);
+  c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+  img=c;aspect=c.width/c.height;start();
+};
+async function start(){
+  try{if(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'))return await startAR()}
+  catch(e){if(e.name==='SecurityError'||e.name==='NotAllowedError'){pick.textContent='Toca para iniciar';return}}
+  startFallback();
+}
+const ready=()=>{$('start').style.display='none';op.style.display='block'};
+const showH=on=>H.forEach(h=>h.style.display=on?'block':'none');
+
+/* ---------- Esquinas (compartido) ---------- */
+const H=[0,1,2,3].map(i=>{
+  const d=document.createElement('div');d.className='h';ui.append(d);let off=null;
+  d.addEventListener('beforexrselect',e=>e.preventDefault());
+  d.onpointerdown=e=>{e.stopPropagation();d.setPointerCapture(e.pointerId);const r=d.getBoundingClientRect();off=[e.clientX-(r.left+r.width/2),e.clientY-(r.top+r.height/2)]};
+  d.onpointermove=e=>{if(!off)return;const x=e.clientX-off[0],y=e.clientY-off[1];
+    if(xr){const p=onPlane(x,y);if(p)Q[i]=p}else{C[i]={x:cl(x,24,innerWidth-24),y:cl(y,24,innerHeight-120)};refresh()}};
+  d.onpointerup=d.onpointercancel=()=>off=null;
+  return d;
+});
+
+/* ---------- AR real (WebXR) ---------- */
+function basisFrom(m){
+  const n=[m[4],m[5],m[6]];let x=[m[0],m[1],m[2]],z=[m[8],m[9],m[10]];
+  if(Math.abs(n[1])<.7){z=mk(nrm(sub([0,1,0],mk(n,n[1]))),-1);x=cross(n,z)} // pared: arriba de la imagen = arriba del mundo
+  return{o:[m[12],m[13],m[14]],n,x,z};
+}
+function initQuad(m){
+  const b=basisFrom(m),d=Math.max(.25,len(sub(b.o,[cam.M[12],cam.M[13],cam.M[14]]))),
+    w=Math.min(1.2*d/cam.P[0],1.2*d/cam.P[5]*aspect),hx=w/2,hz=w/aspect/2; // ≈60% del campo visible
+  const pt=(a,c)=>add(b.o,add(mk(b.x,a),mk(b.z,c)));
+  Q=[pt(-hx,-hz),pt(hx,-hz),pt(hx,hz),pt(-hx,hz)];pl={p:b.o,n:b.n};
+}
+function onPlane(px,py){ // rayo de pantalla -> plano detectado
+  const P=cam.P,M=cam.M,nx=px/innerWidth*2-1,ny=1-py/innerHeight*2,d=[(nx+P[8])/P[0],(ny+P[9])/P[5],-1];
+  const D=[M[0]*d[0]+M[4]*d[1]+M[8]*d[2],M[1]*d[0]+M[5]*d[1]+M[9]*d[2],M[2]*d[0]+M[6]*d[1]+M[10]*d[2]],O=[M[12],M[13],M[14]],dn=dot(D,pl.n);
+  if(Math.abs(dn)<1e-4)return null;const t=dot(sub(pl.p,O),pl.n)/dn;return t>0?add(O,mk(D,t)):null;
+}
+function toScreen(w){
+  const V=cam.V,P=cam.P,x=V[0]*w[0]+V[4]*w[1]+V[8]*w[2]+V[12],y=V[1]*w[0]+V[5]*w[1]+V[9]*w[2]+V[13],z=V[2]*w[0]+V[6]*w[1]+V[10]*w[2]+V[14];
+  const cw=-z;if(cw<.01)return null;
+  return[((P[0]*x+P[8]*z)/cw*.5+.5)*innerWidth,(1-((P[5]*y+P[9]*z)/cw*.5+.5))*innerHeight];
+}
+function quadData(){ // corrección de perspectiva dentro del plano (coordenada q)
+  const[a,b,c,d]=Q,da=sub(c,a),db=sub(d,b),cr=cross(da,db),n2=dot(cr,cr);let q=[1,1,1,1];
+  if(n2>1e-12){const t=dot(cross(sub(b,a),db),cr)/n2,ctr=add(a,mk(da,t)),dd=Q.map(p=>len(sub(p,ctr)));
+    q=dd.map((x,i)=>{const o=dd[(i+2)%4];return o>1e-9?(x+o)/o:1})}
+  const uv=[[0,0],[1,0],[1,1],[0,1]],o=[];
+  for(const i of[0,1,2,0,2,3])o.push(...Q[i],uv[i][0]*q[i],uv[i][1]*q[i],q[i]);
+  return new Float32Array(o);
+}
+async function startAR(){
+  const gl=$('gl').getContext('webgl',{xrCompatible:true,alpha:true});
+  const s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay'],domOverlay:{root:ui}});
+  xr=true;ready();say('Apunta a una superficie y toca para fijar');
+  op.addEventListener('beforexrselect',e=>e.preventDefault());
+  const sh=(t,src)=>{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);return o};
+  const P=gl.createProgram();
+  gl.attachShader(P,sh(gl.VERTEX_SHADER,'attribute vec3 p;attribute vec3 u;uniform mat4 m;varying vec3 v;void main(){v=u;gl_Position=m*vec4(p,1.);}'));
+  gl.attachShader(P,sh(gl.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;uniform float a;varying vec3 v;void main(){gl_FragColor=texture2D(t,v.xy/v.z)*a;}'));
+  gl.linkProgram(P);gl.useProgram(P);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  const lp=gl.getAttribLocation(P,'p'),lu=gl.getAttribLocation(P,'u');
+  gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);
+  gl.enableVertexAttribArray(lu);gl.vertexAttribPointer(lu,3,gl.FLOAT,false,24,12);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+  for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  const uM=gl.getUniformLocation(P,'m'),uA=gl.getUniformLocation(P,'a');
+  s.updateRenderState({baseLayer:new XRWebGLLayer(s,gl)});
+  const ref=await s.requestReferenceSpace('local'),vsp=await s.requestReferenceSpace('viewer'),hs=await s.requestHitTestSource({space:vsp});
+  s.addEventListener('end',()=>location.reload());
+  const draw=(t,f)=>{
+    s.requestAnimationFrame(draw);
+    const pose=f.getViewerPose(ref);if(!pose)return;
+    const v0=pose.views[0];cam.M=v0.transform.matrix;cam.V=v0.transform.inverse.matrix;cam.P=v0.projectionMatrix;
+    if(!locked){const r=f.getHitTestResults(hs)[0],p=r&&r.getPose(ref);if(p){hitM=p.transform.matrix;initQuad(hitM)}}
+    const L=s.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,L.framebuffer);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    if(!Q)return;
+    gl.bufferData(gl.ARRAY_BUFFER,quadData(),gl.DYNAMIC_DRAW);gl.uniform1f(uA,+op.value);
+    for(const v of pose.views){
+      const vp=L.getViewport(v);gl.viewport(vp.x,vp.y,vp.width,vp.height);
+      gl.uniformMatrix4fv(uM,false,mul(v.projectionMatrix,v.transform.inverse.matrix));gl.drawArrays(gl.TRIANGLES,0,6);
+    }
+    H.forEach((h,i)=>{const p=locked&&toScreen(Q[i]);h.style.display=p?'block':'none';if(p){const x=cl(p[0],24,innerWidth-24),y=cl(p[1],24,innerHeight-120);h.style.left=x+'px';h.style.top=y+'px';h.style.opacity=x!==p[0]||y!==p[1]?.5:1}});
+  };
+  s.requestAnimationFrame(draw);
+}
+
+/* ---------- Respaldo sin WebXR: corner-pin en pantalla (homografía) ---------- */
+function homog(w,h,q){
+  const A=[];[[0,0],[w,0],[w,h],[0,h]].forEach(([x,y],i)=>{const X=q[i].x,Y=q[i].y;
+    A.push([x,y,1,0,0,0,-x*X,-y*X,X],[0,0,0,x,y,1,-x*Y,-y*Y,Y])});
+  for(let i=0;i<8;i++){let m=i;for(let r=i+1;r<8;r++)if(Math.abs(A[r][i])>Math.abs(A[m][i]))m=r;[A[i],A[m]]=[A[m],A[i]];
+    for(let r=0;r<8;r++)if(r!==i){const f=A[r][i]/A[i][i];for(let c=i;c<9;c++)A[r][c]-=f*A[i][c]}}
+  const k=A.map((r,i)=>r[8]/r[i]);
+  return `matrix3d(${k[0]},${k[3]},0,${k[6]},${k[1]},${k[4]},0,${k[7]},0,0,1,0,${k[2]},${k[5]},0,1)`;
+}
+async function startFallback(){
+  const v=$('cam');
+  try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});await v.play()}
+  catch(e){msg.textContent='No se pudo abrir la cámara';return}
+  v.style.display='block';ready();img.className='ov';ui.append(img);
+  const aw=innerWidth-80,ah=innerHeight-190,w=Math.min(aw*.8,ah*.8*aspect),h=w/aspect,cx=innerWidth/2,cy=70+ah/2;
+  C=[{x:cx-w/2,y:cy-h/2},{x:cx+w/2,y:cy-h/2},{x:cx+w/2,y:cy+h/2},{x:cx-w/2,y:cy+h/2}];
+  showH(true);refresh();say('Arrastra cada esquina hasta su punto en la superficie',5000);
+}
+function refresh(){
+  if(xr||!C)return;
+  img.style.opacity=op.value;img.style.transform=homog(img.width,img.height,C);
+  H.forEach((h,i)=>{h.style.left=C[i].x+'px';h.style.top=C[i].y+'px'});
+}
+op.oninput=refresh;
+addEventListener('resize',()=>{if(C){C=C.map(c=>({x:cl(c.x,24,innerWidth-24),y:cl(c.y,24,innerHeight-120)}));refresh()}});
+
+/* ---------- AR: tocar = fijar plano · doble toque = recolocar ---------- */
+let down=null,lastTap=0;
+ui.addEventListener('pointerdown',e=>{if(e.target===op)return;down=[e.clientX,e.clientY,Date.now()]});
+ui.addEventListener('pointerup',e=>{
+  if(!down||e.target===op)return;const[x,y,t]=down;down=null;
+  if(!xr||Math.hypot(e.clientX-x,e.clientY-y)>12||Date.now()-t>500)return;
+  const now=Date.now();
+  if(!locked){if(Q){locked=true;lastTap=0;say('Arrastra las esquinas · doble toque para recolocar',4000)}}
+  else if(now-lastTap<350){locked=false;showH(false);say('Apunta a una superficie y toca para fijar')}
+  else lastTap=now;
+});
+</script></body></html>
