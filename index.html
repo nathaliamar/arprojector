@@ -17,18 +17,26 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,
 #gl{position:fixed;width:1px;height:1px;opacity:0}
 .h{position:absolute;width:40px;height:40px;margin:-22px 0 0 -22px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000;background:rgba(255,255,255,.12);display:none;z-index:5;touch-action:none}
 .h::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:#fff;border-radius:50%;box-shadow:0 0 0 1px #000}
+#pane{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#000;z-index:9;padding:16px;text-align:center;box-sizing:border-box}
+#pt{font-size:17px;max-width:90vw}#pb{display:flex;flex-direction:column;gap:10px;align-items:center}
+#qr{display:none;background:#fff;max-width:92vw;max-height:60vh;image-rendering:pixelated}
+#sv{display:none;width:92vw;max-height:60vh;background:#222;object-fit:contain}
+.btn{font-size:17px;padding:14px 24px;border-radius:30px;border:2px solid #fff;background:transparent;color:#fff}
+#two{background:none;border:0;color:#9cf;text-decoration:underline;font-size:15px}
 </style></head><body>
 <video id="cam" playsinline muted></video><canvas id="gl"></canvas>
 <div id="ui">
- <div id="start"><button id="pick">Elegir imagen</button><div id="msg"></div></div>
+ <div id="start"><button id="pick">Elegir imagen</button><button id="two">Usar otro celular como cámara</button><div id="msg"></div></div>
  <div id="hint"></div>
+ <div id="pane"><div id="pt"></div><canvas id="qr"></canvas><video id="sv" playsinline muted></video><div id="pb"></div></div>
  <input id="op" type="range" min="0.05" max="1" step="0.01" value="0.5" aria-label="Opacidad">
 </div>
 <input id="file" type="file" accept="image/*" hidden>
+<script src="qrcode.js"></script><script src="jsQR.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const ui=$('ui'),op=$('op'),pick=$('pick'),file=$('file'),msg=$('msg'),hint=$('hint');
-let sess=null,failed=false,lastHit=0,noHit=false,img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
+let remote=false,next=null,sess=null,failed=false,lastHit=0,noHit=false,img=null,aspect=1,xr=false,locked=false,hitM=null,Q=null,pl=null,C=null,hT;
 const cam={};
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 
@@ -41,13 +49,14 @@ const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r
 const cl=(v,a,b)=>Math.min(Math.max(v,a),b);
 const say=(t,ms)=>{hint.textContent=t;clearTimeout(hT);if(ms)hT=setTimeout(()=>hint.textContent='',ms)};
 
-pick.onclick=()=>img?start():file.click();
+pick.onclick=()=>{next=start;img?start():file.click()};
+$('two').onclick=()=>roles();
 file.onchange=async()=>{
   const f=file.files[0];if(!f)return;
   const b=await createImageBitmap(f),k=Math.min(1,2048/Math.max(b.width,b.height));
   const c=document.createElement('canvas');c.width=Math.round(b.width*k);c.height=Math.round(b.height*k);
   c.getContext('2d').drawImage(b,0,0,c.width,c.height);
-  img=c;aspect=c.width/c.height;start();
+  img=c;aspect=c.width/c.height;next();
 };
 async function start(){
   let why='este navegador no tiene WebXR (usa Chrome en Android)';
@@ -73,7 +82,7 @@ const H=[0,1,2,3].map(i=>{
   d.addEventListener('beforexrselect',e=>e.preventDefault());
   d.onpointerdown=e=>{e.stopPropagation();d.setPointerCapture(e.pointerId);const r=d.getBoundingClientRect();off=[e.clientX-(r.left+r.width/2),e.clientY-(r.top+r.height/2)]};
   d.onpointermove=e=>{if(!off)return;const x=e.clientX-off[0],y=e.clientY-off[1];
-    if(xr){const p=onPlane(x,y);if(p)Q[i]=p}else{C[i]={x:cl(x,24,innerWidth-24),y:cl(y,24,innerHeight-120)};refresh()}};
+    if(xr){const p=onPlane(x,y);if(p)Q[i]=p}else{const R=vr();C[i]={x:(cl(x,24,innerWidth-24)-R.x)/R.w,y:(cl(y,24,innerHeight-120)-R.y)/R.h};refresh()}};
   d.onpointerup=d.onpointercancel=()=>off=null;
   return d;
 });
@@ -159,22 +168,98 @@ function homog(w,h,q){
   const k=A.map((r,i)=>r[8]/r[i]);
   return `matrix3d(${k[0]},${k[3]},0,${k[6]},${k[1]},${k[4]},0,${k[7]},0,0,1,0,${k[2]},${k[5]},0,1)`;
 }
-async function startFallback(why){
-  const v=$('cam');
-  try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});await v.play()}
+async function startFallback(why,stream){
+  const v=$('cam');remote=!!stream;
+  try{v.srcObject=stream||await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});await v.play()}
   catch(e){msg.textContent='No se pudo abrir la cámara ('+e.name+'). Antes: '+why+'. Revisa el permiso de cámara de este sitio en Chrome y cierra otras apps que la usen.';pick.textContent='Reintentar';return}
-  v.style.display='block';ready();img.className='ov';ui.append(img);
-  const aw=innerWidth-80,ah=innerHeight-190,w=Math.min(aw*.8,ah*.8*aspect),h=w/aspect,cx=innerWidth/2,cy=70+ah/2;
-  C=[{x:cx-w/2,y:cy-h/2},{x:cx+w/2,y:cy-h/2},{x:cx+w/2,y:cy+h/2},{x:cx-w/2,y:cy+h/2}];
-  showH(true);refresh();say('MODO SIN AR: la imagen no se ancla al espacio, solo a la pantalla. Motivo: '+why,10000);
+  v.style.objectFit=remote?'contain':'cover';v.addEventListener('resize',refresh);
+  v.style.display='block';$('pane').style.display='none';ready();img.className='ov';ui.append(img);
+  const R=vr(),aw=R.w-80,ah=Math.min(R.h,innerHeight-190),w=Math.min(aw*.8,ah*.8*aspect),h=w/aspect,cx=R.x+R.w/2,cy=remote?R.y+R.h/2:70+ah/2;
+  C=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>({x:(cx+a*w/2-R.x)/R.w,y:(cy+b*h/2-R.y)/R.h}));
+  showH(true);refresh();
+  say(remote?'Conectado a la cámara. Arrastra cada esquina hasta su punto en la pared':'MODO SIN AR: la imagen no se ancla al espacio, solo a la pantalla. Motivo: '+why,10000);
+}
+function vr(){ // rectángulo donde se ve el video (las esquinas se guardan relativas a él)
+  const v=$('cam');if(!remote||!v.videoWidth)return{x:0,y:0,w:innerWidth,h:innerHeight};
+  const k=Math.min(innerWidth/v.videoWidth,innerHeight/v.videoHeight),w=v.videoWidth*k,h=v.videoHeight*k;
+  return{x:(innerWidth-w)/2,y:(innerHeight-h)/2,w,h};
 }
 function refresh(){
   if(xr||!C)return;
-  img.style.opacity=op.value;img.style.transform=homog(img.width,img.height,C);
-  H.forEach((h,i)=>{h.style.left=C[i].x+'px';h.style.top=C[i].y+'px'});
+  const R=vr(),P=C.map(c=>({x:R.x+c.x*R.w,y:R.y+c.y*R.h}));
+  img.style.opacity=op.value;img.style.transform=homog(img.width,img.height,P);
+  H.forEach((h,i)=>{h.style.left=P[i].x+'px';h.style.top=P[i].y+'px'});
 }
-op.oninput=refresh;
-addEventListener('resize',()=>{if(C){C=C.map(c=>({x:cl(c.x,24,innerWidth-24),y:cl(c.y,24,innerHeight-120)}));refresh()}});
+op.oninput=refresh;addEventListener('resize',refresh);
+
+/* ---------- Dos celulares: cámara remota por WebRTC, emparejado con QR (sin internet) ---------- */
+const mkpc=()=>new RTCPeerConnection({iceServers:[]});
+const gathered=pc=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();
+  const f=()=>{if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',f);r()}};
+  pc.addEventListener('icegatheringstatechange',f);setTimeout(r,4000)});
+const clean=sdp=>sdp.split('\r\n').filter(l=>!l.startsWith('a=candidate')||/ (\d+\.){3}\d+ | [\w-]+\.local /.test(l)).join('\r\n');
+async function pack(t){const b=new Uint8Array(await new Response(new Blob([t]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());let o='';b.forEach(x=>o+=String.fromCharCode(x));return btoa(o)}
+async function unpack(t){const u=Uint8Array.from(atob(t.trim()),c=>c.charCodeAt(0));return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()}
+function drawQR(text){
+  const q=qrcode(0,'L');q.addData(text);q.make();
+  const n=q.getModuleCount(),px=Math.max(2,Math.floor(Math.min(innerWidth,innerHeight*.7)*.95/(n+8))),cv=$('qr'),g=cv.getContext('2d');
+  cv.width=cv.height=(n+8)*px;g.fillStyle='#fff';g.fillRect(0,0,cv.width,cv.height);g.fillStyle='#000';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))g.fillRect((c+4)*px,(r+4)*px,px,px);
+}
+function pane(t,o={}){
+  $('pane').style.display='flex';$('pt').textContent=t;
+  $('qr').style.display=o.qr?'block':'none';if(o.qr)drawQR(o.qr);
+  const sv=$('sv');sv.style.display=o.video?'block':'none';if(o.video){sv.srcObject=o.video;sv.play().catch(()=>{})}
+  const b=$('pb');b.textContent='';
+  [...(o.btns||[]),[o.back||'Volver',()=>location.reload()]].forEach(([l,f])=>{const e=document.createElement('button');e.className='btn';e.textContent=l;e.onclick=f;b.append(e)});
+}
+function scan(v){return new Promise(res=>{
+  let bd=null;try{bd=new BarcodeDetector({formats:['qr_code']})}catch(e){}
+  const c=document.createElement('canvas'),x=c.getContext('2d',{willReadFrequently:true});
+  const tick=async()=>{
+    if(v.videoWidth)try{
+      if(bd){const r=await bd.detect(v);if(r[0])return res(r[0].rawValue)}
+      else{const k=Math.min(1,1280/v.videoWidth);c.width=v.videoWidth*k;c.height=v.videoHeight*k;x.drawImage(v,0,0,c.width,c.height);
+        const d=x.getImageData(0,0,c.width,c.height),q=jsQR(d.data,c.width,c.height);if(q)return res(q.data)}
+    }catch(e){}
+    setTimeout(tick,150)};
+  tick()})}
+const roles=()=>pane('¿Qué hará este celular?',{btns:[['Soy la cámara (en el trípode)',camRole],['Soy la pantalla (aquí veo la imagen)',()=>{next=screenRole;img?screenRole():file.click()}]]});
+const camErr=e=>pane('No se pudo abrir la cámara ('+e.name+'). Revisa el permiso de cámara de este sitio.');
+const noLink=()=>pane('No se pudo conectar. Los dos celulares deben estar en la misma red (wifi o punto de acceso) y sin aislamiento de dispositivos. Vuelve a intentarlo.');
+async function camRole(){
+  let st;try{st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false})}catch(e){return camErr(e)}
+  const pc=mkpc(),tr=pc.addTransceiver(st.getVideoTracks()[0],{direction:'sendonly',streams:[st]});
+  try{tr.setCodecPreferences(RTCRtpSender.getCapabilities('video').codecs.filter(c=>/vp8/i.test(c.mimeType)))}catch(e){}
+  pc.onconnectionstatechange=async()=>{
+    if(pc.connectionState==='connected'){
+      try{const sd=pc.getSenders()[0],p=sd.getParameters();p.encodings=p.encodings&&p.encodings.length?p.encodings:[{}];p.encodings[0].maxBitrate=8e6;await sd.setParameters(p)}catch(e){}
+      try{await navigator.wakeLock.request('screen')}catch(e){}
+      pane('Transmitiendo. Deja este celular fijo en el trípode apuntando a la pared.',{video:st,back:'Detener'});
+    }else if(pc.connectionState==='failed')noLink();
+  };
+  await pc.setLocalDescription(await pc.createOffer());await gathered(pc);
+  const code=await pack(clean(pc.localDescription.sdp));
+  pane('1) Muestra este código a la cámara del otro celular',{qr:code,btns:[['2) Ya lo leyó: escanear su respuesta',async()=>{
+    pane('Apunta la cámara al código que muestra el otro celular',{video:st});
+    const ans=await scan($('sv'));
+    try{await pc.setRemoteDescription({type:'answer',sdp:await unpack(ans)});pane('Conectando…')}catch(e){pane('Código no válido ('+e.name+'). Vuelve a empezar.')}
+  }]]});
+}
+async function screenRole(){
+  let st;try{st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false})}catch(e){return camErr(e)}
+  pane('Apunta la cámara al código QR del celular que hará de cámara',{video:st});
+  const off=await scan($('sv')),pc=mkpc();let stream=null;
+  pc.ontrack=e=>{stream=e.streams[0]||new MediaStream([e.track])};
+  pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected'&&stream)startFallback('',stream);else if(pc.connectionState==='failed')noLink()};
+  try{
+    await pc.setRemoteDescription({type:'offer',sdp:await unpack(off)});
+    await pc.setLocalDescription(await pc.createAnswer());await gathered(pc);
+    const code=await pack(clean(pc.localDescription.sdp));
+    st.getTracks().forEach(t=>t.stop()); // la cámara se suelta después de reunir las direcciones
+    pane('Muestra este código a la cámara del otro celular',{qr:code});
+  }catch(e){pane('Código no válido ('+e.name+'). Vuelve a empezar.')}
+}
 
 /* ---------- AR: tocar = fijar plano · doble toque = recolocar ---------- */
 let down=null,lastTap=0;

@@ -8,3 +8,7 @@ Built with the assistance of Claude (Anthropic).
 
 Any redistribution or derivative work must keep this notice together with the
 LICENSE file, so that the original authorship stays credited.
+
+Third-party code included:
+- qrcode-generator (c) Kazuhiko Arase - MIT License - qrcode.js
+- jsQR (c) Cozmo - Apache License 2.0 - jsQR.js
